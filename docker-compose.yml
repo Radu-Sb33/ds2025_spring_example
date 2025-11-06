@@ -1,0 +1,173 @@
+version: "3.9"
+
+services:
+  traefik:
+    image: traefik:v2.10
+    container_name: traefik
+    command:
+      - "--configFile=/etc/traefik/traefik.yml"
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+      - "./traefik.yml:/etc/traefik/traefik.yml:ro"
+      - "./dynamic_conf.yml:/etc/traefik/dynamic_conf.yml:ro"
+    networks:
+      - proxy_service
+
+  userdb:
+    image: postgres:15
+    container_name: userdb
+    restart: always
+    env_file: "userdb.env"
+    ports:
+      - "5433:5432"
+    volumes:
+      - userdb_data:/var/lib/postgresql/data
+      - ../docker/userdb:/docker-entrypoint-initdb.d
+    networks:
+      - proxy_service
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  devicedb:
+    image: postgres:15
+    container_name: devicedb
+    restart: always
+    env_file: "devicedb.env"
+    ports:
+      - "5434:5432"
+    volumes:
+      - devicedb_data:/var/lib/postgresql/data
+      - ../docker/devicedb:/docker-entrypoint-initdb.d
+    networks:
+      - proxy_service
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  authdb:
+    image: postgres:15
+    container_name: authdb
+    restart: always
+    env_file: "authdb.env"
+    ports:
+      - "5435:5432"
+    volumes:
+      - authdb_data:/var/lib/postgresql/data
+      - ../docker/authdb:/docker-entrypoint-initdb.d
+    networks:
+      - proxy_service
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  user:
+    build: ./user-microservice/demo
+    depends_on:
+      userdb:
+        condition: service_healthy
+    env_file: "user.env"
+    networks:
+      - proxy_service
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.user-public.rule=PathPrefix(`/api/users`)"
+      - "traefik.http.routers.user-public.entrypoints=web"
+      - "traefik.http.routers.user-public.service=user-service"
+      - "traefik.http.routers.user-public.middlewares=cors-headers@file,strip-api@file,auth-validator@file"
+
+      - "traefik.http.routers.user-internal.rule=PathPrefix(`/users`) && Headers(`intern`, `true`)"
+      - "traefik.http.routers.user-internal.entrypoints=web"
+      - "traefik.http.routers.user-internal.service=user-service"
+      - "traefik.http.routers.user-internal.middlewares=remove-intern-header@file"
+      
+      - "traefik.http.routers.user-docs.rule=PathPrefix(`/api/users/v3/api-docs`)"
+      - "traefik.http.routers.user-docs.entrypoints=web"
+      - "traefik.http.routers.user-docs.service=user-service"
+      - "traefik.http.routers.user-docs.middlewares=cors-headers@file,strip-api@file"
+
+      - "traefik.http.services.user-service.loadbalancer.server.port=8081"
+
+  device:
+    build: ./device-microservice/demo
+    depends_on:
+      devicedb:
+        condition: service_healthy
+    env_file: "device.env"
+    networks:
+      - proxy_service
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.device-public.rule=PathPrefix(`/api/devices`)"
+      - "traefik.http.routers.device-public.entrypoints=web"
+      - "traefik.http.routers.device-public.service=device-service"
+      - "traefik.http.routers.device-public.middlewares=cors-headers@file,strip-api@file,auth-validator@file"
+
+      - "traefik.http.routers.device-internal.rule=PathPrefix(`/devices`) && Headers(`intern`, `true`)"
+      - "traefik.http.routers.device-internal.entrypoints=web"
+      - "traefik.http.routers.device-internal.service=device-service"
+      - "traefik.http.routers.device-internal.middlewares=remove-intern-header@file"
+
+      - "traefik.http.routers.device-docs.rule=PathPrefix(`/api/devices/v3/api-docs`)"
+      - "traefik.http.routers.device-docs.entrypoints=web"
+      - "traefik.http.routers.device-docs.service=device-service"
+      - "traefik.http.routers.device-docs.middlewares=cors-headers@file,strip-api@file"
+      
+      - "traefik.http.services.device-service.loadbalancer.server.port=8082"
+
+  auth:
+    build: ./auth-microservice/demo
+    depends_on:
+      authdb:
+        condition: service_healthy
+      user:
+        condition: service_started
+    env_file: "auth.env"
+    networks:
+      - proxy_service
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.auth-public.rule=PathPrefix(`/api/auth`)"
+      - "traefik.http.routers.auth-public.entrypoints=web"
+      - "traefik.http.routers.auth-public.service=auth-service"
+      - "traefik.http.routers.auth-public.middlewares=cors-headers@file,strip-api@file"
+      - "traefik.http.services.auth-service.loadbalancer.server.port=8083"
+
+  swagger-ui:
+    image: swaggerapi/swagger-ui:latest
+    container_name: swagger-ui
+    environment:
+      BASE_URL: /api-docs
+      URLS: >
+        [
+          { "url": "/api/users/v3/api-docs", "name": "User Microservice" },
+          { "url": "/api/auth/v3/api-docs", "name": "Auth Microservice" },
+          { "url": "/api/devices/v3/api-docs", "name": "Device Microservice" }
+        ]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.swagger.rule=PathPrefix(`/api-docs`)"
+      - "traefik.http.routers.swagger.entrypoints=web"
+      - "traefik.http.services.swagger.loadbalancer.server.port=8080"
+    networks:
+      - proxy_service
+
+
+
+volumes:
+  userdb_data: {}
+  devicedb_data: {}
+  authdb_data: {}
+
+networks:
+  proxy_service:
+    external: true

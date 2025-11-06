@@ -1,0 +1,42 @@
+http:
+  middlewares:
+    # Strip `/api` from paths
+    strip-api:
+      stripPrefix:
+        prefixes:
+          - /api
+
+    # Remove internal header
+    remove-intern-header:
+      headers:
+        customRequestHeaders:
+          intern: ""
+
+    # Global CORS
+    cors-headers:
+      headers:
+        accessControlAllowOriginList:
+          - http://localhost:3000
+          - http://localhost:80
+        accessControlAllowMethods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+        accessControlAllowHeaders:
+          - Content-Type
+          - Authorization
+        accessControlAllowCredentials: true
+
+    # Auth middleware (forwardAuth)
+    auth-validator:
+      forwardAuth:
+        address: "http://auth:8083/auth/validate"
+        trustForwardHeader: true
+        authRequestHeaders:
+        - Authorization
+        authResponseHeaders:
+          - UserId
+          - Role
